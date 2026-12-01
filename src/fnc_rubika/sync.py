@@ -67,6 +67,8 @@ class _SyncMessages:
     def history(self, *args: Any, **kwargs: Any) -> Any:
         return self._owner._run(self._owner._async.messages.history(*args, **kwargs))
 
+    load_history = history
+
 
 class _SyncMedia:
     def __init__(self, owner: "SyncClient") -> None:
@@ -142,8 +144,12 @@ class SyncClient(SyncRubikaMethods):
 
     forward_message = forward
 
-    def history(self, chat_id: str, *, cursor: str | None = None, limit: int | None = None) -> tuple[Message, ...]:
-        return self.messages.history(chat_id, cursor=cursor, limit=limit)
+    def history(self, chat_id: str, *, cursor: str | None = None, limit: int | None = None,
+                offset_date: int | None = None) -> tuple[Message, ...]:
+        """Read backwards, optionally from offset_date (Unix milliseconds)."""
+        return self.messages.history(chat_id, cursor=cursor, limit=limit, offset_date=offset_date)
+
+    load_history = history
 
     def upload(self, path: str | Path, *, content_type: str | None = None, wait: bool = True, timeout: float | None = 60) -> MediaRef | QueuedOperation:
         return self.media.upload(path, content_type=content_type, wait=wait, timeout=timeout)

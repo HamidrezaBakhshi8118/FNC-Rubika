@@ -464,9 +464,13 @@ class Client(RubikaMethods):
 
     forward_message = forward
 
-    async def history(self, chat_id: str, *, cursor: str | None = None, limit: int | None = None) -> tuple[Message, ...]:
+    async def history(self, chat_id: str, *, cursor: str | None = None, limit: int | None = None,
+                      offset_date: int | None = None) -> tuple[Message, ...]:
+        """Read backwards, optionally from offset_date (Unix milliseconds)."""
         await self.start()
-        return await self.messages.history(chat_id, cursor=cursor, limit=limit)
+        return await self.messages.history(chat_id, cursor=cursor, limit=limit, offset_date=offset_date)
+
+    load_history = history
 
     async def upload(self, path: str | Path, *, content_type: str | None = None, wait: bool = True, timeout: float | None = 60) -> MediaRef | QueuedOperation:
         await self.start()

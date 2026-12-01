@@ -67,9 +67,95 @@ class MessagesService:
         result = await self._client._submit("messages.forward", payload, wait=wait, timeout=timeout)
         return result if isinstance(result, QueuedOperation) else _unwrap_message(result)
 
-    async def history(self, chat_id: str, *, cursor: str | None = None, limit: int | None = None) -> tuple[Message, ...]:
+    async def history(self, chat_id: str, *, cursor: str | None = None, limit: int | None = None,
+                      offset_date: int | None = None) -> tuple[Message, ...]:
+        """Read history, optionally backwards from a Unix timestamp in milliseconds.
+
+        With offset_date, return at most limit messages at or before that time,
+        newest first (default limit: 25). Rubika pages are scanned internally;
+        offset_date is not sent as an unsupported RPC parameter. Without it,
+        the existing single-page history behaviour is unchanged.
+        """
+        if offset_date is not None:
+            return await self._history_before_date(chat_id, cursor=cursor, limit=limit,
+                                                   offset_date=offset_date)
         result = await self._client._read("messages.history", {"chat_id": normalize_chat_id(chat_id), "cursor": cursor, "limit": limit})
         values = result.get("messages", [])
         if not isinstance(values, list):
             raise ValueError("The reviewed history contract returned an invalid messages collection")
         return tuple(Message.from_dict(value) for value in values if isinstance(value, Mapping))
+
+    load_history = history
+
+    async def _history_before_date(self, chat_id: str, *, cursor: str | None,
+                                   limit: int | None, offset_date: int) -> tuple[Message, ...]:
+        if isinstance(offset_date, bool) or not isinstance(offset_date, int) or offset_date < 0:
+            raise ValueError("offset_date must be a non-negative Unix timestamp in milliseconds")
+        if limit is None:
+            limit = 25
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            raise ValueError("limit must be a non-negative integer")
+        chat_id = normalize_chat_id(chat_id)
+        if limit == 0:
+            return ()
+
+        messages: list[Message] = []
+        seen_ids: set[str] = set()
+        used_cursors: set[str] = set()
+        if cursor is not None:
+            used_cursors.add(str(cursor))
+
+        while True:
+            result = await self._client._read("messages.history", {
+                "chat_id": chat_id, "cursor": cursor, "limit": min(limit, 100),
+            })
+            values = result.get("messages", [])
+            if not isinstance(values, list):
+                raise ValueError("The reviewed history contract returned an invalid messages collection")
+            page: list[tuple[int, Message]] = []
+            for value in values:
+                if not isinstance(value, Mapping):
+                    raise ValueError("Date-based history requires messages with a valid time field")
+                try:
+                    timestamp = int(value["time"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError("Date-based history requires messages with a valid time field") from exc
+                page.append((timestamp, Message.from_dict(value)))
+
+            new_count = 0
+            for timestamp, message in sorted(page, key=lambda item: item[0], reverse=True):
+                if message.message_id in seen_ids:
+                    continue
+                seen_ids.add(message.message_id)
+                new_count += 1
+                # Rubika message.time is in seconds; Bale-style offset_date is ms.
+                if timestamp * 1000 <= offset_date:
+                    messages.append(message)
+                    if len(messages) == limit:
+                        return tuple(messages)
+
+            if result.get("has_continue") is False:
+                return tuple(messages)
+            if not page and result.get("has_continue") is not True:
+                return tuple(messages)
+
+            marker = result.get("new_max_id")
+            if marker is not None:
+                next_cursor = str(marker)
+            elif page:
+                try:
+                    # max_id is inclusive. Prefer the provider's exclusive marker.
+                    next_cursor = str(min(int(message.message_id) for _, message in page) - 1)
+                except ValueError as exc:
+                    raise ValueError("Date-based history requires a new_max_id pagination marker") from exc
+            else:
+                raise ValueError("Date-based history requires a new_max_id pagination marker")
+            if next_cursor in used_cursors or (page and new_count == 0):
+                raise RuntimeError("History pagination stopped advancing before offset_date could be satisfied")
+            try:
+                if cursor is not None and int(next_cursor) >= int(cursor):
+                    raise RuntimeError("History pagination stopped advancing before offset_date could be satisfied")
+            except ValueError:
+                pass  # Custom transports may use opaque, non-numeric cursors.
+            used_cursors.add(next_cursor)
+            cursor = next_cursor
