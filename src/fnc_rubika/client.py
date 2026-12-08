@@ -30,6 +30,7 @@ from .transport import Transport
 from .messages import MessagesService
 from .media import MediaService
 from .api import CatalogApi
+from .views import DEFAULT_VIEW_RETRY_DELAYS, view_retry_delays
 
 
 Handler = Callable[["AsyncClient", Delivery], Any | Awaitable[Any]]
@@ -60,7 +61,9 @@ class AsyncClient:
         reconnect_max_seconds: float = 30,
         event_lease_seconds: float = 60,
         reauthenticate: Callable[[], Awaitable[Transport]] | None = None,
+        views_retry_delays: tuple[float, ...] = DEFAULT_VIEW_RETRY_DELAYS,
     ) -> None:
+        self._views_retry_delays = view_retry_delays(views_retry_delays)
         self.transport = transport
         self.store = store
         self.reconnect_base_seconds = reconnect_base_seconds

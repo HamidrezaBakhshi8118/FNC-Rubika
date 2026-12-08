@@ -145,8 +145,12 @@ class SyncClient(SyncRubikaMethods):
     forward_message = forward
 
     def history(self, chat_id: str, *, cursor: str | None = None, limit: int | None = None,
-                offset_date: int | None = None) -> tuple[Message, ...]:
-        """Read backwards, optionally from offset_date (Unix milliseconds)."""
+                offset_date: int | None = None,
+                max_age_seconds: float | None = None) -> tuple[Message, ...] | None:
+        """Read before a millisecond offset; no qualifying dated post returns None."""
+        if max_age_seconds is not None:
+            return self.messages.history(chat_id, cursor=cursor, limit=limit,
+                                          offset_date=offset_date, max_age_seconds=max_age_seconds)
         return self.messages.history(chat_id, cursor=cursor, limit=limit, offset_date=offset_date)
 
     load_history = history

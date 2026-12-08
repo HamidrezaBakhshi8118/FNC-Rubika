@@ -83,7 +83,7 @@ def test_empty_continuing_page_uses_marker_and_epoch_offset_returns_empty():
         {"messages": [], "has_continue": True, "new_max_id": 9},
         {"messages": [message(9, TARGET)], "has_continue": False},
     )
-    assert asyncio.run(messages.history("c0test", offset_date=0, limit=3)) == ()
+    assert asyncio.run(messages.history("c0test", offset_date=0, limit=3)) is None
     assert client._read.await_args_list[1].args[1]["cursor"] == "9"
 
 

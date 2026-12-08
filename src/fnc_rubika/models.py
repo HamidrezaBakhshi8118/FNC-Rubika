@@ -117,6 +117,16 @@ class Message:
     reply_to_message_id: str | None = None
     raw: Mapping[str, Any] = field(default_factory=dict)
 
+    @property
+    def views(self) -> int | None:
+        """Return a nonnegative counter, or None for absent/invalid data."""
+        return message_view_count(self.raw.get("count_seen"))
+
+    @property
+    def views_uncertain(self) -> bool:
+        """A channel's 1/missing count may still be an unloaded counter."""
+        return self.chat_id.startswith("c0") and self.views in (None, 1)
+
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "Message":
         return cls(
@@ -126,6 +136,17 @@ class Message:
             reply_to_message_id=value.get("reply_to_message_id"),
             raw=dict(value),
         )
+
+
+def message_view_count(value: Any) -> int | None:
+    if type(value) is int:
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdecimal():
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    return None
 
 
 @dataclass(frozen=True, slots=True)

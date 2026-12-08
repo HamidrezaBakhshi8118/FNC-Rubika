@@ -128,10 +128,13 @@ class Client(RubikaMethods):
         key_provider: KeyProvider | None = None,
         session_password: str | None = None,
         auto_login: bool = True,
+        views_retry_delays: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0),
         authenticator_factory: Callable[[], OtpAuthenticator] | None = None,
         input_func: Callable[[str], str] = input,
         otp_input_func: Callable[[str], str] = getpass,
     ) -> None:
+        from .views import view_retry_delays
+        self._views_retry_delays = view_retry_delays(views_retry_delays)
         if key_provider is not None and session_password is not None:
             raise ValueError("Use either key_provider or session_password, not both")
         session_name = session_name.removesuffix('.rubika')
@@ -214,7 +217,8 @@ class Client(RubikaMethods):
 
     def _build(self, session: Session) -> AsyncClient:
         client = AsyncClient(self._transport(session), self.store,
-                             reauthenticate=self._renew_transport if self.auto_login else None)
+                             reauthenticate=self._renew_transport if self.auto_login else None,
+                             views_retry_delays=self._views_retry_delays)
         for event_type, handler in self._handlers:
             client.on(event_type, handler)
         return client
@@ -465,9 +469,16 @@ class Client(RubikaMethods):
     forward_message = forward
 
     async def history(self, chat_id: str, *, cursor: str | None = None, limit: int | None = None,
-                      offset_date: int | None = None) -> tuple[Message, ...]:
-        """Read backwards, optionally from offset_date (Unix milliseconds)."""
+                      offset_date: int | None = None,
+                      max_age_seconds: float | None = None) -> tuple[Message, ...] | None:
+        """Read before a millisecond offset, optionally bounding age in seconds.
+
+        A dated channel read returns None when no post has a resolved view count.
+        """
         await self.start()
+        if max_age_seconds is not None:
+            return await self.messages.history(chat_id, cursor=cursor, limit=limit,
+                                               offset_date=offset_date, max_age_seconds=max_age_seconds)
         return await self.messages.history(chat_id, cursor=cursor, limit=limit, offset_date=offset_date)
 
     load_history = history

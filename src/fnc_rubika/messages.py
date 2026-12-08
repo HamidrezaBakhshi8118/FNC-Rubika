@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import math
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 from .models import Message, QueuedOperation
+from .views import refresh_message_views
 
 if TYPE_CHECKING:
     from .client import AsyncClient
@@ -68,33 +70,55 @@ class MessagesService:
         return result if isinstance(result, QueuedOperation) else _unwrap_message(result)
 
     async def history(self, chat_id: str, *, cursor: str | None = None, limit: int | None = None,
-                      offset_date: int | None = None) -> tuple[Message, ...]:
+                      offset_date: int | None = None,
+                      max_age_seconds: float | None = None) -> tuple[Message, ...] | None:
         """Read history, optionally backwards from a Unix timestamp in milliseconds.
 
         With offset_date, return at most limit messages at or before that time,
         newest first (default limit: 25). Rubika pages are scanned internally;
         offset_date is not sent as an unsupported RPC parameter. Without it,
         the existing single-page history behaviour is unchanged.
+        max_age_seconds optionally bounds how far before offset_date to search.
+        Dated channel reads return only counters with a resolved view count;
+        no qualifying post returns None, without falling back to latest posts.
+        An explicit limit=0 still returns an empty tuple without reading.
         """
+        if max_age_seconds is not None and offset_date is None:
+            raise ValueError("max_age_seconds requires offset_date")
         if offset_date is not None:
-            return await self._history_before_date(chat_id, cursor=cursor, limit=limit,
-                                                   offset_date=offset_date)
+            messages = await self._history_before_date(chat_id, cursor=cursor, limit=limit,
+                                                       offset_date=offset_date,
+                                                       max_age_seconds=max_age_seconds)
+            return messages if messages or limit == 0 else None
         result = await self._client._read("messages.history", {"chat_id": normalize_chat_id(chat_id), "cursor": cursor, "limit": limit})
         values = result.get("messages", [])
         if not isinstance(values, list):
             raise ValueError("The reviewed history contract returned an invalid messages collection")
-        return tuple(Message.from_dict(value) for value in values if isinstance(value, Mapping))
+        messages = tuple(Message.from_dict(value) for value in values if isinstance(value, Mapping))
+        return await refresh_message_views(self._client, normalize_chat_id(chat_id), messages)
 
     load_history = history
 
     async def _history_before_date(self, chat_id: str, *, cursor: str | None,
-                                   limit: int | None, offset_date: int) -> tuple[Message, ...]:
+                                   limit: int | None, offset_date: int,
+                                   max_age_seconds: float | None = None) -> tuple[Message, ...]:
         if isinstance(offset_date, bool) or not isinstance(offset_date, int) or offset_date < 0:
             raise ValueError("offset_date must be a non-negative Unix timestamp in milliseconds")
         if limit is None:
             limit = 25
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
             raise ValueError("limit must be a non-negative integer")
+        lower_bound = None
+        if max_age_seconds is not None:
+            try:
+                if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, (int, float)):
+                    raise ValueError
+                age_ms = float(max_age_seconds) * 1000
+                if not math.isfinite(age_ms) or age_ms < 0:
+                    raise ValueError
+            except (ValueError, OverflowError) as exc:
+                raise ValueError("max_age_seconds must be finite and non-negative") from exc
+            lower_bound = max(0, offset_date - age_ms)
         chat_id = normalize_chat_id(chat_id)
         if limit == 0:
             return ()
@@ -117,22 +141,44 @@ class MessagesService:
                 if not isinstance(value, Mapping):
                     raise ValueError("Date-based history requires messages with a valid time field")
                 try:
-                    timestamp = int(value["time"])
+                    raw_time = value["time"]
+                    if (type(raw_time) is not int and not isinstance(raw_time, str)) or isinstance(raw_time, bool):
+                        raise ValueError
+                    timestamp = int(raw_time)
+                    if timestamp < 0:
+                        raise ValueError
                 except (KeyError, TypeError, ValueError) as exc:
                     raise ValueError("Date-based history requires messages with a valid time field") from exc
                 page.append((timestamp, Message.from_dict(value)))
 
             new_count = 0
+            candidates = []
+            reached_lower_bound = False
             for timestamp, message in sorted(page, key=lambda item: item[0], reverse=True):
                 if message.message_id in seen_ids:
                     continue
                 seen_ids.add(message.message_id)
                 new_count += 1
                 # Rubika message.time is in seconds; Bale-style offset_date is ms.
+                if lower_bound is not None and timestamp * 1000 < lower_bound:
+                    reached_lower_bound = True
+                    continue
                 if timestamp * 1000 <= offset_date:
-                    messages.append(message)
-                    if len(messages) == limit:
-                        return tuple(messages)
+                    candidates.append(message)
+
+            while candidates:
+                remaining = limit - len(messages)
+                batch, candidates = candidates[:remaining], candidates[remaining:]
+                refreshed = await refresh_message_views(self._client, chat_id, tuple(batch))
+                if chat_id.startswith("c0"):
+                    refreshed = tuple(message for message in refreshed
+                                      if message.views is not None and not message.views_uncertain)
+                messages.extend(refreshed)
+                if len(messages) == limit:
+                    return tuple(messages)
+
+            if reached_lower_bound:
+                return tuple(messages)
 
             if result.get("has_continue") is False:
                 return tuple(messages)

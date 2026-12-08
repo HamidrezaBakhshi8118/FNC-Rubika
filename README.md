@@ -15,6 +15,42 @@ that every method has been validated live.
 python -m pip install "git+https://github.com/HamidrezaBakhshi8118/FNC-Rubika.git@main"
 ```
 
+Channel history can be restricted to a time window before a target timestamp:
+
+```python
+import time
+
+messages = await client.load_history(
+    chat_id=channel_guid,
+    offset_date=int(time.time() * 1000) - 86_400_000,  # yesterday, milliseconds
+    max_age_seconds=3600,  # search only the hour before that target
+    limit=3,
+)
+if messages is None:
+    print("No resolved views in the requested window")
+else:
+    for message in messages:
+        print(message.message_id, message.views)
+```
+
+Both boundaries are inclusive. `max_age_seconds` requires `offset_date`; omitting
+it preserves the unbounded search before the target. Dated channel reads return
+up to `limit` posts with resolved view counts, or `None` if none qualify. They
+never replace missing results with newer posts or posts older than the window.
+Fewer than `limit` valid posts are returned when the bounded history runs out;
+an explicit `limit=0` still returns an empty tuple without reading.
+
+Selected `1`/missing/invalid counters are refreshed with the read-only
+`getMessagesByID` RPC, in batches of at most 20. Unresolved posts are rechecked
+individually after 2, 4, 8 and 16 seconds; configure these waits with
+`Client("personal", views_retry_delays=(2, 4, 8, 16))`. Waits exclude RPC time.
+Zero is valid. `Message.views` returns an integer or `None`, and
+`Message.views_uncertain` marks a channel's `1`/missing count. Rubika has no
+counter-ready flag, so dated reads omit persistent ambiguous ones as well as
+missing counts. Without a date, the existing single-page message selection is
+preserved and ambiguous counts remain available with this flag. Only the
+counter is refreshed: message IDs, timestamps, text and metadata are preserved.
+
 No login command is required. The first `async with Client("personal")`
 prompts for the phone number and OTP when the named session does not exist.
 
